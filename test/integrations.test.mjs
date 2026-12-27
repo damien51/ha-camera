@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadCard } from "./load.mjs";
 
-const { hcStreamRank, hcCamera, hcHidden, hcSoundKind, hcLightKind } = loadCard("home-camera-card.js", ["hcStreamRank", "hcCamera", "hcHidden", "hcSoundKind", "hcLightKind"]);
+const { hcStreamRank, hcCamera, hcHidden, hcSoundKind, hcLightKind, hcPairLenses } = loadCard("home-camera-card.js", ["hcStreamRank", "hcCamera", "hcHidden", "hcSoundKind", "hcLightKind", "hcPairLenses"]);
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 test("stream cameras ranked from their entity id, as the server's discovery does", () => {
@@ -148,4 +148,54 @@ test("Tapo C225: its preset select, alarm and auto-tracking switch are found on 
   const none = hcCamera(hass, { camera: "camera.salon", siren: false, track: false }, 0);
   assert.equal(none.siren, null);
   assert.equal(none.track, null);
+});
+
+test("optical zoom: the number that tells the zoom first, else the zoom buttons with their stop, never a digital zoom", () => {
+  const with_ = (...ids) => {
+    const hass = reolink();
+    for (const id of ids) {
+      hass.entities[id] = { entity_id: id, device_id: "r" };
+      hass.states[id] = { state: "0", attributes: {} };
+    }
+    return hass;
+  };
+  const buttons = ["button.garden_ptz_zoom_in", "button.garden_ptz_zoom_out"];
+  const lens = (hass, conf = {}) => plain(hcCamera(hass, { camera: "camera.garden_clear", ...conf }, 0).lens);
+  assert.equal(lens(reolink()), null);
+  assert.deepEqual(lens(with_(...buttons)), { in: buttons[0], out: buttons[1], stop: "button.garden_ptz_stop" });
+  assert.equal(lens(with_(buttons[0])), null);
+  assert.deepEqual(lens(with_(...buttons, "number.garden_zoom")), { level: "number.garden_zoom" });
+  assert.deepEqual(lens(with_("number.garden_zoom_level")), { level: "number.garden_zoom_level" });
+  assert.equal(lens(with_("number.garden_digital_zoom")), null);
+  assert.deepEqual(lens(with_("number.garden_digital_zoom", "number.garden_zoom")), { level: "number.garden_zoom" });
+  // A device whose own name says digital
+  assert.deepEqual(lens(with_("number.digital_gate_zoom")), { level: "number.digital_gate_zoom" });
+  // A prefix takes the stop of the buttons' own device
+  assert.equal(lens(with_(...buttons), { optical_zoom: "button.garden_ptz_zoom" }).stop, "button.garden_ptz_stop");
+  // Named in the user's language: found by the translation key
+  const fr = with_("button.garden_zoom_avant", "button.garden_zoom_arriere");
+  fr.entities["button.garden_zoom_avant"].translation_key = "ptz_zoom_in";
+  fr.entities["button.garden_zoom_arriere"].translation_key = "ptz_zoom_out";
+  assert.equal(lens(fr).in, "button.garden_zoom_avant");
+  // ptz: false leaves the zoom out too, unless it is set; optical_zoom: false drops it alone
+  const all = with_("number.garden_zoom");
+  assert.equal(lens(all, { ptz: false }), null);
+  assert.deepEqual(lens(all, { ptz: false, optical_zoom: "number.garden_zoom" }), { level: "number.garden_zoom" });
+  assert.equal(lens(all, { optical_zoom: false }), null);
+  assert.deepEqual(lens(all, { optical_zoom: "onvif" }), { service: "onvif", entity: "camera.garden_clear" });
+  assert.deepEqual(lens(all, { optical_zoom: "button.g_zoom" }), { in: "button.g_zoom_in", out: "button.g_zoom_out" });
+  // Not a Frigate camera
+  assert.equal(lens(all, { optical_zoom: "frigate" }), null);
+});
+
+test("lenses of one device told apart by their ids: each with its own SD stream", () => {
+  const ids = ["clear", "fluent"].flatMap((s) => [0, 1].map((n) => `camera.gate_${s}_lens_${n}`));
+  const hass = {
+    entities: Object.fromEntries(ids.map((id) => [id, { entity_id: id, device_id: "gate", platform: "reolink" }])),
+    states: Object.fromEntries(ids.map((id) => [id, { entity_id: id, state: "idle", attributes: { supported_features: 2 } }])),
+  };
+  assert.equal(hcCamera(hass, "camera.gate_clear_lens_1", 0).sd, "camera.gate_fluent_lens_1");
+  const [cam, ...others] = hcPairLenses(hass, [hcCamera(hass, "camera.gate_clear_lens_1", 0), hcCamera(hass, "camera.gate_clear_lens_0", 1)]);
+  assert.equal(others.length, 0);
+  assert.deepEqual(plain(cam.lenses.map((c) => c.camera)), ["camera.gate_clear_lens_0", "camera.gate_clear_lens_1"]);
 });

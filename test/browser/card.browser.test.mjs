@@ -2537,6 +2537,208 @@ test("Reolink-style PTZ: a press moves, the release presses stop; presets go to 
   assert.equal(r.sd, "camera.g_fluent");
 });
 
+test("optical zoom: − and + with the pad, a slider when the camera tells its zoom, a stop at the release", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({
+      cameras: ["camera.g", "camera.n", { camera: "camera.o", optical_zoom: "onvif" }, "camera.p"],
+    });
+    document.body.appendChild(el);
+    const got = [];
+    const s = (id, state, attributes = { supported_features: 2 }) => ({ entity_id: id, state, attributes });
+    const list = [
+      s("camera.g", "idle"), s("button.g_ptz_left", "unknown"), s("button.g_ptz_stop", "unknown"),
+      s("button.g_ptz_zoom_in", "unknown"), s("button.g_ptz_zoom_out", "unavailable"),
+      s("camera.n", "idle"), s("number.n_zoom", "10", { min: 0, max: 30, step: 1 }),
+      s("camera.o", "idle"), s("camera.p", "idle"),
+    ];
+    const states = Object.fromEntries(list.map((e) => [e.entity_id, e]));
+    const entities = Object.fromEntries(list.map((e) => [e.entity_id, { entity_id: e.entity_id, device_id: e.entity_id.split(".")[1][0] }]));
+    const hass = { states, entities, language: "en", callService: async (domain, service, data) => got.push([domain, service, data]) };
+    el.hass = hass;
+    const tile = (k) => el.shadowRoot.querySelector(`.tile[data-cam="${k}"]`);
+    const shown = (n) => !!n && getComputedStyle(n).display !== "none";
+    const press = (n) => {
+      n.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true, button: 0 }));
+      window.dispatchEvent(new PointerEvent("pointerup"));
+    };
+    const [g, n, o] = ["g", "n", "o"].map(tile);
+    const out = { before: shown(g.querySelector(".lens")), none: tile("p").querySelector(".lens").childElementCount };
+    g.querySelector(".btn.ptz").click();
+    out.after = shown(g.querySelector(".lens"));
+    out.name = shown(g.querySelector(".label"));
+    out.slider = !!g.querySelector(".lens input");
+    press(g.querySelector('.lz[data-dir="in"]'));
+    press(g.querySelector('.lz[data-dir="out"]')); // unavailable
+    // A zoom without pan & tilt: its own button, no pad
+    n.querySelector(".btn.ptz").click();
+    out.alone = [shown(n.querySelector(".lens")), shown(n.querySelector(".pad"))];
+    let input = n.querySelector(".lens input");
+    out.range = [input.min, input.max, input.value];
+    press(n.querySelector('.lz[data-dir="in"]'));
+    press(n.querySelector('.lz[data-dir="in"]')); // from the value asked for, not the one still reported
+    out.asked = input.value;
+    out.early = got.length;
+    // Drawn again meanwhile (fullscreen, in and out): the value asked for holds
+    el._setPseudo(n, true);
+    el._setPseudo(n, false);
+    n.querySelector(".btn.ptz").click();
+    out.kept = n.querySelector(".lens input").value;
+    await new Promise((done) => setTimeout(done, 450));
+    input = n.querySelector(".lens input");
+    input.value = 25;
+    input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.hass = { ...hass, states: { ...states } };
+    out.dragged = [input.value, got.length];
+    input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    // A tap between the buttons is not a tap on the image
+    n.querySelector(".lens").click();
+    out.still = n.classList.contains("ptz-open");
+    // Reported at last, then moved from elsewhere
+    const at = (v) => { el.hass = { ...hass, states: { ...states, "number.n_zoom": { ...states["number.n_zoom"], state: v } } }; return input.value; };
+    out.reported = [at("25"), at("3")];
+    // Dragged and let go where it started: no change event, the slider follows the camera again
+    input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    window.dispatchEvent(new PointerEvent("pointerup"));
+    await new Promise((done) => setTimeout(done, 5));
+    out.back = at("7");
+    n.classList.add("clip");
+    out.clip = shown(n.querySelector(".lens"));
+    n.classList.remove("clip");
+    // A motion stays said, above the bar
+    out.mark = [shown(n.querySelector(".label"))];
+    n.classList.add("motion");
+    out.mark.push(shown(n.querySelector(".label")), shown(n.querySelector(".label .text")), shown(n.querySelector(".label .mot")));
+    n.classList.remove("motion");
+    at("unknown");
+    out.unknown = n.querySelectorAll(".lz.dis").length;
+    press(o.querySelector('.lz[data-dir="out"]'));
+    out.got = got;
+    return out;
+  });
+  assert.equal(r.before, false);
+  assert.equal(r.none, 0);
+  assert.equal(r.after, true);
+  assert.equal(r.name, false);
+  assert.equal(r.slider, false);
+  assert.deepEqual(r.alone, [true, false]);
+  assert.deepEqual(r.range, ["0", "30", "10"]);
+  assert.equal(r.asked, "16");
+  assert.equal(r.early, 2);
+  assert.equal(r.kept, "16");
+  assert.deepEqual(r.dragged, ["25", 3]);
+  assert.deepEqual(r.mark, [false, true, false, true]);
+  assert.equal(r.unknown, 2);
+  assert.equal(r.still, true);
+  assert.deepEqual(r.reported, ["25", "3"]);
+  assert.equal(r.back, "7");
+  assert.equal(r.clip, false);
+  assert.deepEqual(r.got, [
+    ["button", "press", { entity_id: "button.g_ptz_zoom_in" }],
+    ["button", "press", { entity_id: "button.g_ptz_stop" }],
+    ["number", "set_value", { entity_id: "number.n_zoom", value: 16 }],
+    ["number", "set_value", { entity_id: "number.n_zoom", value: 25 }],
+    ["onvif", "ptz", { entity_id: "camera.o", zoom: "ZOOM_OUT", move_mode: "RelativeMove", distance: 0.1, speed: 0.5 }],
+  ]);
+});
+
+test("optical zoom: a slow lens read on its way is read again once, the value asked for shown meanwhile", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const real = window.setTimeout;
+    // 20 times faster
+    window.setTimeout = (fn, ms = 0, ...a) => real(fn, ms / 20, ...a);
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.n"] });
+    document.body.appendChild(el);
+    const got = [];
+    let after = "30";
+    const at = (v) => {
+      const states = { "camera.n": { entity_id: "camera.n", state: "idle", attributes: { supported_features: 2 } }, "number.n_zoom": { entity_id: "number.n_zoom", state: v, attributes: { min: 0, max: 30, step: 1 } } };
+      const entities = Object.fromEntries(Object.keys(states).map((id) => [id, { entity_id: id, device_id: "n" }]));
+      const callService = async (domain, service, data) => {
+        got.push([service, data.value]);
+        // Read 3 seconds after: the lens is halfway
+        if (service === "set_value") real(() => at("15"), 20);
+        else at(after);
+      };
+      el.hass = { states, entities, language: "en", callService };
+    };
+    at("0");
+    const input = el.shadowRoot.querySelector(".lens input");
+    const go = async () => {
+      input.value = 30;
+      input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+      await new Promise((done) => real(done, 200));
+      const half = input.value;
+      await new Promise((done) => real(done, 450));
+      return [half, input.value];
+    };
+    const there = await go();
+    // Stopped on its way for good: shown where it is
+    at("0");
+    after = "20";
+    const stuck = await go();
+    window.setTimeout = real;
+    return { there, stuck, got };
+  });
+  assert.deepEqual(r.there, ["30", "30"]);
+  assert.deepEqual(r.stuck, ["30", "20"]);
+  assert.deepEqual(r.got.map(([s]) => s), ["set_value", "update_entity", "set_value", "update_entity"]);
+});
+
+test("on a phone's tile, the light and siren buttons stay above the open pad", async () => {
+  const r = await page.evaluate(() => {
+    document.body.replaceChildren();
+    const box = document.createElement("div");
+    box.style.width = "340px";
+    document.body.append(box);
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.n"] });
+    box.append(el);
+    const ids = ["camera.n", "button.n_ptz_left", "light.n_spotlight", "siren.n_siren"];
+    el.hass = {
+      states: Object.fromEntries(ids.map((id) => [id, { entity_id: id, state: "off", attributes: { supported_features: 2 } }])),
+      entities: Object.fromEntries(ids.map((id) => [id, { entity_id: id, device_id: "n" }])),
+      language: "en",
+      callService: async () => {},
+    };
+    const $ = (s) => el.shadowRoot.querySelector(s);
+    $(".btn.ptz").click();
+    return { buttons: $(".frs").getBoundingClientRect().bottom, pad: $(".pad").getBoundingClientRect().top, width: $(".tile").clientWidth };
+  });
+  assert.ok(r.width > 279 && r.width < 400);
+  assert.ok(r.buttons <= r.pad, `${r.buttons} <= ${r.pad}`);
+});
+
+test("optical zoom with frigate.ptz: zoom from the press, stop at the release; hide_overlay leaves it out", async () => {
+  const r = await page.evaluate(() => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    const cameras = [{ camera: "camera.f", ptz: "frigate", optical_zoom: "frigate" }];
+    el.setConfig({ cameras });
+    document.body.appendChild(el);
+    const got = [];
+    el.hass = {
+      states: { "camera.f": { entity_id: "camera.f", state: "idle", attributes: { supported_features: 2, camera_name: "f", client_id: "frigate" } } },
+      entities: { "camera.f": { entity_id: "camera.f", platform: "frigate" } },
+      language: "en",
+      callService: async (domain, service, data) => got.push([service, data.action, data.argument]),
+    };
+    const count = () => el.shadowRoot.querySelectorAll(".lz").length;
+    const all = count();
+    el.shadowRoot.querySelector('.lz[data-dir="in"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true, button: 0 }));
+    window.dispatchEvent(new PointerEvent("pointerup"));
+    const hide = (what) => { el.setConfig({ cameras, hide_overlay: [what] }); return [count(), el.shadowRoot.querySelectorAll(".move").length]; };
+    return { got, all, zoom: hide("optical_zoom"), ptz: hide("ptz") };
+  });
+  assert.equal(r.all, 2);
+  assert.deepEqual(r.got, [["ptz", "zoom", "in"], ["ptz", "stop", undefined]]);
+  assert.deepEqual(r.zoom, [0, 4]);
+  assert.deepEqual(r.ptz, [0, 0]);
+});
+
 test("Tapo C840: the night light button toggles its light, the crying sensor marks the image and the header", async () => {
   const r = await page.evaluate(async () => {
     document.body.replaceChildren();
