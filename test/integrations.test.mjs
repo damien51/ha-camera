@@ -199,3 +199,104 @@ test("lenses of one device told apart by their ids: each with its own SD stream"
   assert.equal(others.length, 0);
   assert.deepEqual(plain(cam.lenses.map((c) => c.camera)), ["camera.gate_clear_lens_0", "camera.gate_clear_lens_1"]);
 });
+
+test("Reolink FR (E1 Zoom): streams, auto_tracking, cry and controls found by translation key", () => {
+  const reg = {
+    "camera.salon_net": "main",
+    "camera.salon_fluide": "sub",
+    "camera.salon_equilibre": "ext",
+    "camera.salon_instantanes_net": "snapshots_main",
+    "switch.salon_suivi_automatique": "auto_tracking",
+    "binary_sensor.salon_pleurs_de_bebe": "cry",
+    "switch.salon_notifications_push": "push_notifications",
+    "switch.salon_mode_prive": "privacy_mode",
+    "number.salon_zoom": "zoom",
+    "siren.salon_sirene": "siren",
+    "select.salon_pre_reglage_ptz": "ptz_preset",
+    "button.salon_ptz_gauche": "ptz_left",
+    "button.salon_ptz_droit": "ptz_right",
+    "button.salon_ptz_haut": "ptz_up",
+    "button.salon_ptz_bas": "ptz_down",
+    "button.salon_arret_ptz": "ptz_stop",
+  };
+  const hass = {
+    entities: Object.fromEntries(Object.entries(reg).map(([id, key]) => [id, { entity_id: id, device_id: "salon", platform: "reolink", translation_key: key }])),
+    states: Object.fromEntries(Object.keys(reg).map((id) => [id, { state: "idle", attributes: { supported_features: 2 } }])),
+  };
+  const cam = hcCamera(hass, "camera.salon_net", 0);
+  assert.equal(cam.sd, "camera.salon_fluide");
+  assert.equal(cam.track, "switch.salon_suivi_automatique");
+  assert.deepEqual(plain(cam.sound), ["binary_sensor.salon_pleurs_de_bebe"]);
+  assert.equal(hcSoundKind(hass, "binary_sensor.salon_pleurs_de_bebe"), "baby_cry");
+  // The switch of the Reolink app's own alerts: a bell only when `notify` names it
+  assert.equal(cam.notify, null);
+  assert.equal(hcCamera(hass, { camera: "camera.salon_net", notify: "switch.salon_notifications_push" }, 0).notify, "switch.salon_notifications_push");
+  assert.equal(cam.privacy, "switch.salon_mode_prive");
+  assert.deepEqual(plain(cam.lens), { level: "number.salon_zoom" });
+  assert.equal(cam.siren, "siren.salon_sirene");
+  assert.equal(cam.preset, "select.salon_pre_reglage_ptz");
+  assert.deepEqual(plain(cam.ptz), {
+    left: "button.salon_ptz_gauche",
+    right: "button.salon_ptz_droit",
+    up: "button.salon_ptz_haut",
+    down: "button.salon_ptz_bas",
+    stop: "button.salon_arret_ptz",
+  });
+  // entity_id containing _ext without translation_key is not ranked as balanced
+  assert.equal(hcStreamRank("camera.jardin_ext"), null);
+  assert.equal(hcStreamRank("camera.salon_equilibre", "ext"), 2);
+});
+
+test("Reolink FR (TrackFlex): dual-lens paired by translation key with per-lens SD and shared controls", () => {
+  const reg = {
+    "camera.jardin_net": "main_lens_0",
+    "camera.jardin_fluide": "sub_lens_0",
+    "camera.jardin_net_2": "main_lens_1",
+    "camera.jardin_fluide_2": "sub_lens_1",
+    "camera.jardin_instantanes_net": "snapshots_main_lens_0",
+    "light.jardin_projecteur": "floodlight",
+    "siren.jardin_sirene": "siren",
+    "switch.jardin_suivi_automatique": "auto_tracking",
+    "switch.jardin_notifications_push": "push_notifications",
+  };
+  const hass = {
+    devices: { jardin: { name: "Jardin" } },
+    entities: Object.fromEntries(Object.entries(reg).map(([id, key]) => [id, { entity_id: id, device_id: "jardin", platform: "reolink", translation_key: key }])),
+    states: Object.fromEntries(Object.keys(reg).map((id) => [id, { state: "idle", attributes: { supported_features: 2 } }])),
+  };
+  const l0 = hcCamera(hass, "camera.jardin_net", 0);
+  const l1 = hcCamera(hass, "camera.jardin_net_2", 1);
+  assert.equal(l0.sd, "camera.jardin_fluide");
+  assert.equal(l1.sd, "camera.jardin_fluide_2");
+  // Both lenses listed: merged into one tile with lens 0 first
+  const [paired, ...rest] = hcPairLenses(hass, [l1, l0]);
+  assert.equal(rest.length, 0);
+  assert.deepEqual(plain(paired.lenses.map((c) => c.camera)), ["camera.jardin_net", "camera.jardin_net_2"]);
+  assert.equal(paired.light, "light.jardin_projecteur");
+  assert.equal(paired.siren, "siren.jardin_sirene");
+  assert.equal(paired.track, "switch.jardin_suivi_automatique");
+  assert.equal(paired.notify, null);
+  // Only one lens listed: the second lens is still discovered at the matching stream rank
+  const [autoPaired] = hcPairLenses(hass, [l0]);
+  assert.deepEqual(plain(autoPaired.lenses.map((c) => c.camera)), ["camera.jardin_net", "camera.jardin_net_2"]);
+  assert.equal(autoPaired.lenses[1].sd, "camera.jardin_fluide_2");
+});
+
+test("two cameras of one device with the same translation keys: each keeps its own SD stream", () => {
+  const reg = { "camera.gate_main": "main", "camera.gate_sub": "sub", "camera.yard_main": "main", "camera.yard_sub": "sub" };
+  const hass = {
+    entities: Object.fromEntries(Object.entries(reg).map(([id, translation_key]) => [id, { entity_id: id, device_id: "nvr", translation_key }])),
+    states: Object.fromEntries(Object.keys(reg).map((id) => [id, { state: "idle", attributes: {} }])),
+  };
+  assert.equal(hcCamera(hass, "camera.gate_main", 0).sd, "camera.gate_sub");
+  assert.equal(hcCamera(hass, "camera.yard_main", 0).sd, "camera.yard_sub");
+});
+
+test("a translation key that names no stream, or a snapshot's, shared on the device: the streams are still paired", () => {
+  const reg = { "camera.salon_net": "main", "camera.salon_fluide": "sub", "camera.salon_a": "snapshots_main", "camera.salon_b": "snapshots_main", "camera.salon_c": "camera", "camera.salon_d": "camera" };
+  const hass = {
+    entities: Object.fromEntries(Object.entries(reg).map(([id, translation_key]) => [id, { entity_id: id, device_id: "salon", translation_key }])),
+    states: Object.fromEntries(Object.keys(reg).map((id) => [id, { state: "idle", attributes: {} }])),
+  };
+  assert.equal(hcCamera(hass, "camera.salon_net", 0).sd, "camera.salon_fluide");
+});
