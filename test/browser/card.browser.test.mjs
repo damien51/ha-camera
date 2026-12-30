@@ -2963,3 +2963,765 @@ test("recordings_admin_only: the recordings under the card for an administrator,
   });
   assert.deepEqual(r, [true, true, true, false]);
 });
+
+test("Reolink recordings: storage pill and trigger chip filtering", async () => {
+  const r = await page.evaluate(async () => {
+    const rec = document.createElement("hc-recordings");
+    rec.setup({
+      sources: [{ key: "door", title: "Door", path: "media-source://reolink/RES|e1|0|sub", storage: "sensor.door_sd_storage" }],
+      options: { autoplay: false },
+      lang: "en",
+      t: (k) => k,
+    });
+    document.body.appendChild(rec);
+    rec.hass = {
+      states: {
+        "sensor.door_sd_storage": { entity_id: "sensor.door_sd_storage", state: "78", attributes: { friendly_name: "SD card", unit_of_measurement: "%" } },
+      },
+      callWS: async (msg) => {
+        if (msg.type === "frontend/get_user_data") return { value: [] };
+        if (msg.type === "media_source/browse_media") {
+          if (msg.media_content_id === "media-source://reolink/RES|e1|0|sub") {
+            return { children: [{ media_content_id: "media-source://reolink/DAY|e1|0|sub|2026|12|23", title: "2026-12-23", can_expand: true, media_class: "directory" }] };
+          }
+          if (msg.media_content_id === "media-source://reolink/DAY|e1|0|sub|2026|12|23") {
+            return {
+              children: [
+                { media_content_id: "media-source://reolink/FILE|e1|0|sub|a.mp4|1|2", title: "10:00:00 0:00:15 Person Motion", can_play: true, media_content_type: "video/mp4" },
+                { media_content_id: "media-source://reolink/FILE|e1|0|sub|b.mp4|1|2", title: "11:00:00 0:00:20 Vehicle Motion", can_play: true, media_content_type: "video/mp4" },
+              ],
+            };
+          }
+          return { children: [] };
+        }
+        return {};
+      },
+    };
+    await new Promise((d) => setTimeout(d, 50));
+    const stor = rec.shadowRoot.querySelector(".stor");
+    const chips = [...rec.shadowRoot.querySelectorAll('.bar [data-act="trig"]')].map((b) => b.dataset.trig);
+    rec.shadowRoot.querySelector('.bar [data-act="trig"][data-trig="person"]')?.click();
+    await new Promise((d) => setTimeout(d, 10));
+    const filtered = rec.shadowRoot.querySelectorAll(".strip .clip").length;
+    rec.remove();
+    return { storText: stor?.textContent, storTitle: stor?.title, chips, filtered };
+  });
+  assert.equal(r.storText, "78%");
+  assert.equal(r.storTitle, "rec_storage: 78%");
+  assert.deepEqual(r.chips, ["", "person", "vehicle"]);
+  assert.equal(r.filtered, 1);
+});
+
+test("private camera hides its tile and sleep placeholder updates cleanly", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.priv"] });
+    document.body.appendChild(el);
+    const ent = (id, dev, key = null) => ({ entity_id: id, device_id: dev, translation_key: key });
+    const entities = {
+      "camera.priv": ent("camera.priv", "p"),
+      "switch.priv_privacy": ent("switch.priv_privacy", "p", "privacy"),
+      "camera.nap": ent("camera.nap", "n"),
+      "binary_sensor.nap_sleep": ent("binary_sensor.nap_sleep", "n", "sleep"),
+    };
+    const states = {
+      "camera.priv": st("camera.priv", "unavailable"),
+      "switch.priv_privacy": st("switch.priv_privacy", "on"),
+      "camera.nap": st("camera.nap", "unavailable"),
+      "binary_sensor.nap_sleep": { entity_id: "binary_sensor.nap_sleep", state: "on", attributes: { friendly_name: "Deep sleep" } },
+    };
+    el.hass = { states, entities, language: "en", callService() {} };
+    await frames();
+    const privOnly = {
+      tiles: el.shadowRoot.querySelectorAll(".tile").length,
+      pill: el.shadowRoot.querySelector(".stpill")?.textContent,
+    };
+    el.setConfig({ cameras: ["camera.priv", "camera.nap"] });
+    el.hass = { states, entities, language: "en", callService() {} };
+    await frames();
+    const napTile = el.shadowRoot.querySelector('.tile[data-cam="nap"]');
+    const privHidden = !el.shadowRoot.querySelector('.tile[data-cam="priv"]');
+    return {
+      privOnly,
+      privHidden,
+      nap: {
+        off: napTile.classList.contains("off"),
+        icon: napTile.querySelector(".na ha-icon")?.getAttribute("icon"),
+        text: napTile.querySelector(".na span")?.textContent,
+      },
+    };
+  });
+  assert.deepEqual(r.privOnly, { tiles: 0, pill: "Private" });
+  assert.equal(r.privHidden, true);
+  assert.deepEqual(r.nap, { off: true, icon: "mdi:sleep", text: "Asleep" });
+});
+
+test("Reolink AI detection updates the tile badge icon and switches the header pill to Motion detected", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.gate"] });
+    document.body.appendChild(el);
+    const entities = {
+      "camera.gate": { entity_id: "camera.gate", device_id: "g", translation_key: null },
+      "binary_sensor.gate_motion": { entity_id: "binary_sensor.gate_motion", device_id: "g", translation_key: "motion" },
+      "binary_sensor.gate_intrusion_person": { entity_id: "binary_sensor.gate_intrusion_person", device_id: "g", translation_key: "intrusion_person" },
+    };
+    const states = {
+      "camera.gate": st("camera.gate", "idle"),
+      "binary_sensor.gate_motion": { ...st("binary_sensor.gate_motion", "off"), attributes: { device_class: "motion" } },
+      "binary_sensor.gate_intrusion_person": {
+        ...st("binary_sensor.gate_intrusion_person", "on"),
+        attributes: { device_class: "motion", friendly_name: "Person intrusion" },
+      },
+    };
+    el.hass = { states, entities, language: "en", callService() {} };
+    await frames();
+    const tile = el.shadowRoot.querySelector('.tile[data-cam="gate"]');
+    const mot = tile.querySelector(".label .mot");
+    return {
+      motion: tile.classList.contains("motion"),
+      kind: mot?.dataset.kind,
+      icon: mot?.querySelector("ha-icon")?.getAttribute("icon"),
+      title: mot?.title,
+      pill: el.shadowRoot.querySelector(".stpill")?.textContent,
+    };
+  });
+  assert.deepEqual(r, {
+    motion: true,
+    kind: "intrusion",
+    icon: "mdi:shield-alert-outline",
+    title: "Person intrusion",
+    pill: "Motion detected",
+  });
+});
+
+test("quick reply opens, dismisses on image tap, selects an option, closes and flashes sent", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.door"] });
+    document.body.appendChild(el);
+    const calls = [];
+    const entities = {
+      "camera.door": { entity_id: "camera.door", device_id: "d", translation_key: null },
+      "select.door_play_quick_reply_message": { entity_id: "select.door_play_quick_reply_message", device_id: "d", translation_key: null },
+    };
+    const states = {
+      "camera.door": st("camera.door", "idle"),
+      "select.door_play_quick_reply_message": {
+        entity_id: "select.door_play_quick_reply_message",
+        state: "unknown",
+        attributes: { options: ["Leave package", "Be right there"], friendly_name: "Quick reply" },
+      },
+    };
+    el.hass = {
+      states,
+      entities,
+      language: "en",
+      callService: (domain, service, data) => {
+        calls.push([domain, service, data.entity_id, data.option]);
+        return Promise.resolve();
+      },
+    };
+    await frames();
+    const tile = el.shadowRoot.querySelector('.tile[data-cam="door"]');
+    const btn = tile.querySelector(".btn.reply");
+    const sel = tile.querySelector(".replysel");
+    btn.click();
+    const opened = tile.classList.contains("reply-open");
+    tile.querySelector(".open").click();
+    const dismissed = !tile.classList.contains("reply-open") && !tile.classList.contains("pseudo");
+    btn.click();
+    sel.value = "Leave package";
+    sel.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    return {
+      opened,
+      dismissed,
+      closed: !tile.classList.contains("reply-open"),
+      sent: btn.classList.contains("sent"),
+      resetIdx: sel.selectedIndex,
+      calls,
+    };
+  });
+  assert.deepEqual(r, {
+    opened: true,
+    dismissed: true,
+    closed: true,
+    sent: true,
+    resetIdx: 0,
+    calls: [["select", "select_option", "select.door_play_quick_reply_message", "Leave package"]],
+  });
+});
+
+test("Reolink Lot 4: visitor beats numbered zone AI, charging battery shows green with zero DOM mutations, manual record and PTZ patrol toggle cleanly", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.gate"] });
+    document.body.appendChild(el);
+    const calls = [];
+    const ent = (id, key = null) => ({ entity_id: id, device_id: "g", translation_key: key });
+    const entities = {
+      "camera.gate": ent("camera.gate", "main"),
+      "button.gate_ptz_left": ent("button.gate_ptz_left", "ptz_left"),
+      "switch.gate_ptz_patrol": ent("switch.gate_ptz_patrol", "ptz_patrol"),
+      "switch.gate_manual_record": ent("switch.gate_manual_record", "manual_record"),
+      "binary_sensor.gate_visitor": ent("binary_sensor.gate_visitor", "visitor"),
+      "binary_sensor.gate_intrusion_person_2": ent("binary_sensor.gate_intrusion_person_2", "intrusion_person_2"),
+      "sensor.gate_battery": ent("sensor.gate_battery", "battery"),
+      "sensor.gate_battery_state": ent("sensor.gate_battery_state", "battery_state"),
+    };
+    const makeStates = (visitor, zone2, mrec, patrol, extra = {}) => ({
+      "camera.gate": st("camera.gate", "idle"),
+      "button.gate_ptz_left": st("button.gate_ptz_left", "unknown"),
+      "switch.gate_ptz_patrol": { entity_id: "switch.gate_ptz_patrol", state: patrol, attributes: { friendly_name: "Gate patrol" } },
+      "switch.gate_manual_record": { entity_id: "switch.gate_manual_record", state: mrec, attributes: { friendly_name: "Manual record" } },
+      "binary_sensor.gate_visitor": { entity_id: "binary_sensor.gate_visitor", state: visitor, attributes: { friendly_name: "Visitor" } },
+      "binary_sensor.gate_intrusion_person_2": { entity_id: "binary_sensor.gate_intrusion_person_2", state: zone2, attributes: { friendly_name: "Zone 2 person" } },
+      "sensor.gate_battery": { entity_id: "sensor.gate_battery", state: "64", attributes: { device_class: "battery", unit_of_measurement: "%" } },
+      "sensor.gate_battery_state": { entity_id: "sensor.gate_battery_state", state: "charging", attributes: { friendly_name: "Solar charging" } },
+      ...extra,
+    });
+    const set = (states) => {
+      el.hass = {
+        states,
+        entities,
+        language: "en",
+        callService: (domain, service, data) => {
+          calls.push([domain, service, data.entity_id]);
+          return Promise.resolve();
+        },
+      };
+    };
+    set(makeStates("on", "on", "off", "off"));
+    await frames();
+    const tile = el.shadowRoot.querySelector('.tile[data-cam="gate"]');
+    const mot = tile.querySelector(".label .mot");
+    const bat = tile.querySelector(".bat");
+    const visitorState = {
+      kind: mot?.dataset.kind,
+      icon: mot?.querySelector("ha-icon")?.getAttribute("icon"),
+      pill: el.shadowRoot.querySelector(".stpill")?.textContent,
+    };
+    const charging = {
+      hidden: bat.hidden,
+      chg: bat.classList.contains("chg"),
+      icon: bat.querySelector("ha-icon")?.getAttribute("icon"),
+      text: bat.textContent,
+    };
+    let mutations = 0;
+    const mo = new MutationObserver((list) => {
+      mutations += list.length;
+    });
+    mo.observe(el.shadowRoot, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (let i = 0; i < 10; i++) {
+      set(makeStates("on", "on", "off", "off", { "sensor.power": { entity_id: "sensor.power", state: String(i), attributes: {} } }));
+      await frames();
+    }
+    mo.disconnect();
+    set(makeStates("off", "on", "off", "off"));
+    const zone2State = {
+      kind: mot?.dataset.kind,
+      icon: mot?.querySelector("ha-icon")?.getAttribute("icon"),
+      title: mot?.title,
+    };
+    const mrecBtn = tile.querySelector(".btn.mrec");
+    const patrolBtn = tile.querySelector(".btn.patrol");
+    mrecBtn.click();
+    patrolBtn.click();
+    const busyBefore = [mrecBtn.classList.contains("busy"), patrolBtn.classList.contains("busy")];
+    set(makeStates("off", "on", "on", "on"));
+    const afterOn = {
+      busy: [mrecBtn.classList.contains("busy"), patrolBtn.classList.contains("busy")],
+      pressed: [mrecBtn.getAttribute("aria-pressed"), patrolBtn.getAttribute("aria-pressed")],
+    };
+    return { visitorState, charging, mutations, zone2State, busyBefore, afterOn, calls };
+  });
+  assert.deepEqual(r.visitorState, { kind: "visitor", icon: "mdi:doorbell-video", pill: "Motion detected" });
+  assert.deepEqual(r.charging, { hidden: false, chg: true, icon: "mdi:battery-charging", text: "64%" });
+  assert.equal(r.mutations, 0);
+  assert.deepEqual(r.zone2State, { kind: "intrusion", icon: "mdi:shield-alert-outline", title: "Zone 2 person" });
+  assert.deepEqual(r.busyBefore, [true, true]);
+  assert.deepEqual(r.afterOn, { busy: [false, false], pressed: ["true", "true"] });
+  assert.deepEqual(r.calls, [
+    ["switch", "toggle", "switch.gate_manual_record"],
+    ["switch", "toggle", "switch.gate_ptz_patrol"],
+  ]);
+});
+
+test("Reolink Lot 5: AI sub-types, weak Wi-Fi zero mutations, fullscreen day/night and floodlight mode, and pre-siren confirmation", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.yard"] });
+    document.body.appendChild(el);
+    const calls = [];
+    const ent = (id, key = null) => ({ entity_id: id, device_id: "y", translation_key: key });
+    const entities = {
+      "camera.yard": ent("camera.yard", "main"),
+      "binary_sensor.yard_pet": ent("binary_sensor.yard_pet", "pet"),
+      "sensor.yard_animal_type": ent("sensor.yard_animal_type", "animal_type"),
+      "sensor.yard_wifi_signal": ent("sensor.yard_wifi_signal", "wifi_signal"),
+      "select.yard_day_night_mode": ent("select.yard_day_night_mode", "day_night_mode"),
+      "select.yard_floodlight_mode": ent("select.yard_floodlight_mode", "floodlight_mode"),
+      "siren.yard_siren": ent("siren.yard_siren", "siren"),
+      "button.yard_pre_siren": ent("button.yard_pre_siren", "pre_siren"),
+    };
+    const makeStates = (animal, wifi, dayNight = "Auto", extra = {}) => ({
+      "camera.yard": st("camera.yard", "idle"),
+      "binary_sensor.yard_pet": { entity_id: "binary_sensor.yard_pet", state: "on", attributes: { friendly_name: "Pet" } },
+      "sensor.yard_animal_type": { entity_id: "sensor.yard_animal_type", state: animal, attributes: {} },
+      "sensor.yard_wifi_signal": { entity_id: "sensor.yard_wifi_signal", state: wifi, attributes: { friendly_name: "Wi-Fi", unit_of_measurement: "dBm" } },
+      "select.yard_day_night_mode": { entity_id: "select.yard_day_night_mode", state: dayNight, attributes: { friendly_name: "Day/Night", options: ["Auto", "Color", "B&W"] } },
+      "select.yard_floodlight_mode": { entity_id: "select.yard_floodlight_mode", state: "On at night", attributes: { friendly_name: "Floodlight mode", options: ["Off", "Auto", "On at night"] } },
+      "siren.yard_siren": { entity_id: "siren.yard_siren", state: "off", attributes: { friendly_name: "Siren" } },
+      "button.yard_pre_siren": { entity_id: "button.yard_pre_siren", state: "unknown", attributes: { friendly_name: "Pre-siren" } },
+      ...extra,
+    });
+    const set = (states) => {
+      el.hass = {
+        states,
+        entities,
+        language: "en",
+        callService: (domain, service, data) => {
+          calls.push([domain, service, data.entity_id, data.option ?? null]);
+          return Promise.resolve();
+        },
+      };
+    };
+    set(makeStates("dog", "-85"));
+    await frames();
+    const tile = el.shadowRoot.querySelector('.tile[data-cam="yard"]');
+    const mot = tile.querySelector(".label .mot");
+    const wif = tile.querySelector(".wif");
+    const dogState = { icon: mot?.querySelector("ha-icon")?.getAttribute("icon"), title: mot?.title };
+    const weakWifi = { hidden: wif.hidden, title: wif.title };
+    let mutations = 0;
+    const mo = new MutationObserver((list) => {
+      mutations += list.length;
+    });
+    mo.observe(el.shadowRoot, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (let i = 0; i < 10; i++) {
+      set(makeStates("dog", "-85", "Auto", { "sensor.power": { entity_id: "sensor.power", state: String(i), attributes: {} } }));
+      await frames();
+    }
+    mo.disconnect();
+    set(makeStates("cat", "-55"));
+    const catState = { icon: mot?.querySelector("ha-icon")?.getAttribute("icon"), title: mot?.title };
+    const strongWifiHidden = wif.hidden;
+    const gridFullbar = !!tile.querySelector(".fullbar");
+    el._setPseudo(tile, true);
+    await frames();
+    const dnsl = tile.querySelector(".fullbar .dnsl");
+    const flmsl = tile.querySelector(".fullbar .flmsl");
+    const fullbarInit = { dn: dnsl?.value, flm: flmsl?.value };
+    dnsl.value = "Color";
+    dnsl.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    const dnAfter = { value: dnsl.value, sent: dnsl.classList.contains("sent") };
+    const sirenBtn = tile.querySelector(".btn.siren");
+    sirenBtn.click();
+    const fullbarHiddenWhileAsking = getComputedStyle(tile.querySelector(".fullbar")).display === "none";
+    const preBtn = tile.querySelector(".sirenask .siren_pre");
+    const preShown = !!preBtn;
+    preBtn.click();
+    const afterPre = { askGone: !tile.querySelector(".sirenask"), sirenSent: sirenBtn.classList.contains("sent") };
+    el._setPseudo(tile, false);
+    return { dogState, weakWifi, mutations, catState, strongWifiHidden, gridFullbar, fullbarInit, dnAfter, fullbarHiddenWhileAsking, preShown, afterPre, calls };
+  });
+  assert.deepEqual(r.dogState, { icon: "mdi:dog", title: "Pet · dog" });
+  assert.deepEqual(r.weakWifi, { hidden: false, title: "Weak Wi-Fi: -85 dBm" });
+  assert.equal(r.mutations, 0);
+  assert.deepEqual(r.catState, { icon: "mdi:cat", title: "Pet · cat" });
+  assert.equal(r.strongWifiHidden, true);
+  assert.equal(r.gridFullbar, false);
+  assert.deepEqual(r.fullbarInit, { dn: "Auto", flm: "On at night" });
+  assert.deepEqual(r.dnAfter, { value: "Color", sent: true });
+  assert.equal(r.fullbarHiddenWhileAsking, true);
+  assert.equal(r.preShown, true);
+  assert.deepEqual(r.afterPre, { askGone: true, sirenSent: true });
+  assert.deepEqual(r.calls, [
+    ["select", "select_option", "select.yard_day_night_mode", "Color"],
+    ["button", "press", "button.yard_pre_siren", null],
+  ]);
+});
+
+test("Reolink Lot 6: fullscreen auto-reply and chime toggle with zero DOM mutations", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.door"] });
+    document.body.appendChild(el);
+    const calls = [];
+    const ent = (id, key = null) => ({ entity_id: id, device_id: "d", translation_key: key });
+    const entities = {
+      "camera.door": ent("camera.door", "main"),
+      "select.door_auto_quick_reply_message": ent("select.door_auto_quick_reply_message", "auto_quick_reply_message"),
+      "switch.door_doorbell_button_sound": ent("switch.door_doorbell_button_sound", "doorbell_button_sound"),
+    };
+    const makeStates = (chime, extra = {}) => ({
+      "camera.door": st("camera.door", "idle"),
+      "select.door_auto_quick_reply_message": {
+        entity_id: "select.door_auto_quick_reply_message",
+        state: "Off",
+        attributes: { friendly_name: "Auto reply", options: ["Off", "Leave package"] },
+      },
+      "switch.door_doorbell_button_sound": {
+        entity_id: "switch.door_doorbell_button_sound",
+        state: chime,
+        attributes: { friendly_name: "Doorbell chime" },
+      },
+      ...extra,
+    });
+    const set = (states) => {
+      el.hass = {
+        states,
+        entities,
+        language: "en",
+        callService: (domain, service, data) => {
+          calls.push([domain, service, data.entity_id, data.option ?? null]);
+          return Promise.resolve();
+        },
+      };
+    };
+    set(makeStates("on"));
+    await frames();
+    const tile = el.shadowRoot.querySelector('.tile[data-cam="door"]');
+    el._setPseudo(tile, true);
+    await frames();
+    const arsl = tile.querySelector(".fullbar .arsl");
+    const chimeBtn = tile.querySelector(".fullbar .btn.chime");
+    let mutations = 0;
+    const mo = new MutationObserver((list) => {
+      mutations += list.length;
+    });
+    mo.observe(el.shadowRoot, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (let i = 0; i < 10; i++) {
+      set(makeStates("on", { "sensor.power": { entity_id: "sensor.power", state: String(i), attributes: {} } }));
+      await frames();
+    }
+    mo.disconnect();
+    arsl.value = "Leave package";
+    arsl.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    chimeBtn.click();
+    const busy = chimeBtn.classList.contains("busy");
+    set(makeStates("off"));
+    const afterOff = {
+      busy: chimeBtn.classList.contains("busy"),
+      pressed: chimeBtn.getAttribute("aria-pressed"),
+      icon: chimeBtn.querySelector("ha-icon")?.getAttribute("icon"),
+    };
+    el._setPseudo(tile, false);
+    return { mutations, busy, afterOff, calls };
+  });
+  assert.equal(r.mutations, 0);
+  assert.equal(r.busy, true);
+  assert.deepEqual(r.afterOff, { busy: false, pressed: "false", icon: "mdi:bell-off-outline" });
+  assert.deepEqual(r.calls, [
+    ["select", "select_option", "select.door_auto_quick_reply_message", "Leave package"],
+    ["switch", "toggle", "switch.door_doorbell_button_sound", null],
+  ]);
+});
+
+test("floodlight icon reflects color temperature and brightness, marks busy on click, and clears on state change", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.yard"] });
+    document.body.appendChild(el);
+    const entities = {
+      "camera.yard": { entity_id: "camera.yard", device_id: "y", translation_key: null },
+      "light.yard_floodlight": { entity_id: "light.yard_floodlight", device_id: "y", translation_key: "floodlight" },
+    };
+    const make = (state, attrs = {}) => ({
+      states: {
+        "camera.yard": st("camera.yard", "idle"),
+        "light.yard_floodlight": { entity_id: "light.yard_floodlight", state, attributes: attrs },
+      },
+      entities,
+      language: "en",
+      callService: () => Promise.resolve(),
+    });
+    el.hass = make("on", { color_temp_kelvin: 5500, brightness: 128 });
+    await frames();
+    const btn = el.shadowRoot.querySelector('.btn.light[data-entity="light.yard_floodlight"]');
+    const icon = btn.querySelector("ha-icon");
+    const cool = { color: icon.style.color, opacity: icon.style.opacity };
+    let mutations = 0;
+    const mo = new MutationObserver((list) => {
+      mutations += list.length;
+    });
+    mo.observe(el.shadowRoot, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (let i = 0; i < 10; i++) {
+      const s = make("on", { color_temp_kelvin: 5500, brightness: 128 });
+      s.states["sensor.power"] = { entity_id: "sensor.power", state: String(i), attributes: {} };
+      el.hass = s;
+      await frames();
+    }
+    mo.disconnect();
+    el.hass = make("on", { color_temp_kelvin: 3000, brightness: 255 });
+    const warm = { color: icon.style.color, opacity: icon.style.opacity };
+    btn.click();
+    const busyOnClick = btn.classList.contains("busy");
+    el.hass = make("off");
+    return { cool, mutations, warm, busyOnClick, busyAfterChange: btn.classList.contains("busy"), cleared: icon.style.color === "" && icon.style.opacity === "" };
+  });
+  assert.deepEqual(r.cool, { color: "rgb(159, 212, 255)", opacity: "0.78" });
+  assert.equal(r.mutations, 0);
+  assert.deepEqual(r.warm, { color: "rgb(255, 213, 79)", opacity: "1" });
+  assert.equal(r.busyOnClick, true);
+  assert.equal(r.busyAfterChange, false);
+  assert.equal(r.cleared, true);
+});
+
+test("pseudo-fullscreen ArrowRight advances focus and fullscreen across three non-PTZ cameras", async () => {
+  const r = await page.evaluate(async () => {
+    const el = mount(["camera.a_hd_stream", "camera.b_hd_stream", "camera.c"]);
+    await frames();
+    const list = tiles();
+    el._setPseudo(list[0], true);
+    list[0].querySelector(".open").focus();
+    const pressRight = () => el.shadowRoot.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, composed: true }));
+    const step = () => ({
+      pseudo: tiles().filter((t) => t.classList.contains("pseudo")).map((t) => t.dataset.cam),
+      focused: el.shadowRoot.activeElement?.closest(".tile")?.dataset.cam,
+    });
+    pressRight();
+    const first = step();
+    pressRight();
+    const second = step();
+    el._setPseudo(list[2], false);
+    return { first, second };
+  });
+  assert.deepEqual(r.first, { pseudo: ["b_hd_stream"], focused: "b_hd_stream" });
+  assert.deepEqual(r.second, { pseudo: ["c"], focused: "c" });
+});
+
+test("hc-recordings: bounds disable prev/next nav and scrub tooltip follows pointer", async () => {
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("hc-recordings");
+    el.style.display = "block";
+    el.style.width = "600px";
+    el.setup({
+      sources: [{ key: "cam1", title: "Front", path: "/media/cam1" }],
+      options: { autoplay: false },
+      lang: "en",
+      t: (k) => k,
+    });
+    const tree = {
+      "/media/cam1": {
+        children: [{ can_expand: true, title: "2026-12-29", media_content_id: "/media/cam1/2026-12-29" }],
+      },
+      "/media/cam1/2026-12-29": {
+        children: [
+          { can_expand: false, can_play: true, title: "08-00-00_08-00-30.mp4", media_content_id: "/media/cam1/2026-12-29/c1.mp4", media_content_type: "video/mp4" },
+          { can_expand: false, can_play: true, title: "09-00-00_09-00-25.mp4", media_content_id: "/media/cam1/2026-12-29/c2.mp4", media_content_type: "video/mp4" },
+          { can_expand: false, can_play: true, title: "10-00-00_10-00-20.mp4", media_content_id: "/media/cam1/2026-12-29/c3.mp4", media_content_type: "video/mp4" },
+        ],
+      },
+    };
+    document.body.appendChild(el);
+    el.hass = {
+      callWS: async (msg) => {
+        if (msg.type === "frontend/get_user_data") return { value: [] };
+        if (msg.type === "media_source/browse_media") return tree[msg.media_content_id] || { children: [] };
+        if (msg.type === "media_source/resolve_media") return { url: "data:video/mp4;base64,", mime_type: "video/mp4" };
+        return {};
+      },
+    };
+    await new Promise((d) => setTimeout(d, 50));
+    const q = (s) => el.shadowRoot.querySelector(s);
+    const navState = () => ({
+      clip: el._clip?.id,
+      prev: q('[data-act="prev"]').disabled,
+      next: q('[data-act="next"]').disabled,
+    });
+    const initial = navState();
+    q('[data-act="prev"]').click();
+    q('[data-act="prev"]').click();
+    const atStart = navState();
+    q('[data-act="next"]').click();
+    const middle = navState();
+    const day = q(".day");
+    const box = day.getBoundingClientRect();
+    day.dispatchEvent(new PointerEvent("pointermove", { clientX: box.left + box.width * 0.5, clientY: box.top + 4, bubbles: true }));
+    const tipShown = { hidden: q(".scrub").hidden, text: q(".scrub").textContent };
+    day.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
+    const tipHidden = q(".scrub").hidden;
+    return { initial, atStart, middle, tipShown, tipHidden };
+  });
+  assert.deepEqual(r.initial, { clip: "/media/cam1/2026-12-29/c3.mp4", prev: false, next: true });
+  assert.deepEqual(r.atStart, { clip: "/media/cam1/2026-12-29/c1.mp4", prev: true, next: false });
+  assert.deepEqual(r.middle, { clip: "/media/cam1/2026-12-29/c2.mp4", prev: false, next: false });
+  assert.equal(r.tipShown.hidden, false);
+  assert.match(r.tipShown.text, /12:00/);
+  assert.equal(r.tipHidden, true);
+});
+
+test("featured tile keeps 16:9 height in a 2-column grid and spans 2x2 in a 3-column grid", async () => {
+  const r = await page.evaluate(async () => {
+    const measure = async (width, extra, ids) => {
+      document.body.replaceChildren();
+      const el = document.createElement("home-camera-card");
+      el.style.display = "block";
+      el.style.width = `${width}px`;
+      el.setConfig({
+        ...extra,
+        cameras: ids.map((camera, i) => (i === 0 ? { camera, featured: true } : camera)),
+      });
+      document.body.appendChild(el);
+      const states = Object.fromEntries(ids.map((id) => [id, st(id, "idle")]));
+      el.hass = { states, entities: {}, language: "en", callService() {} };
+      await frames();
+      const tiles = [...el.shadowRoot.querySelectorAll(".tile")];
+      const f = tiles[0].getBoundingClientRect();
+      const s = tiles[1].getBoundingClientRect();
+      return { fw: f.width, fh: f.height, sw: s.width, sh: s.height };
+    };
+    const twoCol = await measure(680, {}, ["camera.f1", "camera.f2", "camera.f3", "camera.f4"]);
+    const threeCol = await measure(960, { columns: 3 }, ["camera.f1", "camera.f2", "camera.f3", "camera.f4", "camera.f5"]);
+    return { twoCol, threeCol };
+  });
+  assert.ok(r.twoCol.fw >= 600, `2-col featured width ${r.twoCol.fw} should span full card width`);
+  assert.ok(r.twoCol.fh >= 300, `2-col featured height ${r.twoCol.fh} should keep 16:9 hero height`);
+  assert.ok(r.twoCol.fw > r.twoCol.sw * 1.8, "2-col featured should span 2 columns");
+  assert.ok(r.threeCol.fw > r.threeCol.sw * 1.8, "3-col featured should span 2 columns");
+  assert.ok(r.threeCol.fh > r.threeCol.sh * 1.8, "3-col featured should span 2 rows");
+});
+
+// ── Fullscreen from one camera to the next, the camera's settings, the recordings' keyboard ──
+const near = async (count) =>
+  page.evaluate(async (n) => {
+    document.body.replaceChildren();
+    const top = document.createElement("div");
+    top.style.height = "1500px";
+    const el = document.createElement("home-camera-card");
+    document.body.append(top, el);
+    const ids = Array.from({ length: n }, (_, i) => `camera.s${i}`);
+    el.setConfig({ columns: 1, cameras: ids });
+    el.hass = { states: Object.fromEntries(ids.map((id) => [id, st(id, "idle")])), entities: {}, language: "en", callService() {} };
+    await frames();
+    window.near = el;
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await frames();
+    return Math.round(scrollY);
+  }, count);
+const opened = () => page.evaluate(() => [...near.shadowRoot.querySelectorAll(".tile")].flatMap((t, i) => (t.classList.contains("pseudo") ? [i] : [])));
+
+test("fullscreen: the page is back where it was after going from camera to camera", async () => {
+  for (const own of [false, true]) {
+    const from = await near(3);
+    // `own`: the card's fullscreen, where the browser has none (iPhone); else the browser's
+    if (own) await page.evaluate(() => Object.assign(window, { kept: [Element.prototype.requestFullscreen, Element.prototype.webkitRequestFullscreen] }, (Element.prototype.requestFullscreen = Element.prototype.webkitRequestFullscreen = undefined)));
+    const tile = page.locator("home-camera-card .tile");
+    const full = () => page.evaluate(() => [...near.shadowRoot.querySelectorAll(".tile")].findIndex((t) => t.classList.contains("pseudo") || t.matches(":fullscreen")));
+    await tile.nth(2).locator(".open").click();
+    await page.waitForTimeout(500);
+    const seen = [await full()];
+    for (let i = 0; i < 2; i++) {
+      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(500);
+      seen.push(await full());
+    }
+    await page.evaluate((i) => near._toggleFullscreen(near.shadowRoot.querySelectorAll(".tile")[i]), seen[2]);
+    await page.waitForTimeout(800);
+    if (own) await page.evaluate(() => ([Element.prototype.requestFullscreen, Element.prototype.webkitRequestFullscreen] = window.kept));
+    assert.deepEqual([...seen, await full()], [2, 0, 1, -1]);
+    assert.ok(from > 1000);
+    assert.equal(await page.evaluate(() => Math.round(scrollY)), from);
+  }
+});
+
+test("fullscreen: a swipe of the mouse or of a finger opens the next camera, and that one alone", async () => {
+  await near(3);
+  const full = () =>
+    page.evaluate(async () => {
+      const tiles = [...near.shadowRoot.querySelectorAll(".tile")];
+      for (const t of tiles) if (t.classList.contains("pseudo")) near._setPseudo(t, false);
+      near._setPseudo(tiles[0], true);
+      await frames();
+    });
+  await full();
+  const { width, height } = page.viewportSize();
+  await page.mouse.move(width * 0.7, height / 2);
+  await page.mouse.down();
+  await page.mouse.move(width * 0.3, height / 2, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(450);
+  assert.deepEqual(await opened(), [1]);
+  await full();
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y: height / 2 }] });
+  await touch("touchStart", width * 0.3);
+  for (const f of [0.4, 0.5, 0.6, 0.7]) await touch("touchMove", width * f);
+  await touch("touchEnd");
+  await page.waitForTimeout(450);
+  assert.deepEqual(await opened(), [2]);
+  await page.evaluate(() => near._setPseudo(near.shadowRoot.querySelectorAll(".tile")[2], false));
+});
+
+test("fullscreen: the camera's settings wait behind one button, in Home Assistant's words, over no other control on a phone", async () => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  const r = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    const el = document.createElement("home-camera-card");
+    el.setConfig({ cameras: ["camera.yard"] });
+    document.body.appendChild(el);
+    const ent = (id, key) => ({ entity_id: id, device_id: "y", translation_key: key });
+    const mode = (id, state, options) => ({ entity_id: id, state, attributes: { options } });
+    const states = {
+      "camera.yard": st("camera.yard", "idle"),
+      "select.yard_day_night_mode": mode("select.yard_day_night_mode", "blackwhite", ["auto", "blackwhite"]),
+      "switch.yard_doorbell_button_sound": { entity_id: "switch.yard_doorbell_button_sound", state: "on", attributes: {} },
+    };
+    el.hass = {
+      states,
+      entities: Object.fromEntries([["camera.yard", "main"], ["select.yard_day_night_mode", "day_night_mode"], ["switch.yard_doorbell_button_sound", "doorbell_button_sound"]].map(([id, k]) => [id, ent(id, k)])),
+      language: "en",
+      formatEntityState: (_s, o) => ({ auto: "Automatic", blackwhite: "Black and white" })[o],
+      callService() {},
+    };
+    await frames();
+    const tile = el.shadowRoot.querySelector(".tile");
+    const inGrid = !!tile.querySelector(".btn.cset, .fullbar");
+    el._setPseudo(tile, true);
+    await frames();
+    const bar = tile.querySelector(".fullbar");
+    const shown = () => getComputedStyle(bar).display !== "none";
+    const folded = !shown();
+    tile.querySelector(".btn.cset").click();
+    const open = shown();
+    const box = bar.getBoundingClientRect();
+    const over = [...tile.querySelectorAll(".tools .btn")].some((b) => b.getBoundingClientRect().bottom > box.top);
+    const out = { inGrid, folded, open, over, inside: box.left >= 0 && box.right <= innerWidth, options: [...bar.querySelectorAll("option")].map((o) => o.textContent), value: bar.querySelector("select").value, labels: [...bar.querySelectorAll("label > span, .row > span:not(.btn)")].map((n) => n.textContent) };
+    tile.querySelector(".open").click();
+    out.closed = !shown() && tile.classList.contains("pseudo");
+    el._setPseudo(tile, false);
+    return out;
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  assert.deepEqual(r, { inGrid: false, folded: true, open: true, over: false, inside: true, options: ["Automatic", "Black and white"], value: "blackwhite", labels: ["Day and night", "Doorbell chime"], closed: true });
+});
+
+test("hc-recordings: a shortcut of the browser is left alone; the storage follows its sensor without drawing the bar again", async () => {
+  const r = await page.evaluate(async () => {
+    const rec = document.createElement("hc-recordings");
+    rec.setup({ sources: [{ key: "a", title: "A", path: "media-source://x", storage: "sensor.sd" }], options: { autoplay: false }, lang: "en", t: (k) => k });
+    document.body.appendChild(rec);
+    const hass = (v) => ({ states: { "sensor.sd": { state: v, attributes: { unit_of_measurement: "%" } } }, callWS: async (m) => (m.type !== "media_source/browse_media" ? { value: [] } : { children: m.media_content_id === "media-source://x" ? [{ media_content_id: "media-source://x/d", title: "2026-12-23", can_expand: true, media_class: "directory" }] : [{ media_content_id: "media-source://x/d/f", title: "10:00:00 0:00:15", can_play: true, media_content_type: "video/mp4" }] }) });
+    rec.hass = hass("40");
+    await new Promise((d) => setTimeout(d, 60));
+    const bar = rec.shadowRoot.querySelector(".bar select");
+    let full = 0;
+    rec._full = () => full++;
+    const press = (init) => !rec.shadowRoot.querySelector(".stage").dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true, composed: true, cancelable: true, ...init }));
+    const taken = [press({ ctrlKey: true }), press({ metaKey: true }), press({})];
+    rec.hass = hass("41");
+    const out = { taken, full, storage: rec.shadowRoot.querySelector(".stor").textContent, same: bar === rec.shadowRoot.querySelector(".bar select") };
+    rec.remove();
+    return out;
+  });
+  assert.deepEqual(r, { taken: [false, false, true], full: 1, storage: "41%", same: true });
+});
